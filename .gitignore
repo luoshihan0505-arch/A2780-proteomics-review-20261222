@@ -1,0 +1,11 @@
+# Keep local inputs, outputs, logs and configuration outside version control.
+*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/run.R
+!/draw.R
+!/R/
+!/R/*.R
+!/tests/
+!/tests/*.R
