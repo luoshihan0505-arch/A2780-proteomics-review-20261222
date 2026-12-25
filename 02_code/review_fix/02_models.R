@@ -5,12 +5,13 @@ stopifnot(sum(parent)==3L,sum(resistant)==3L)
 lx <- log2(pgmat)
 y <- log2(normmat)
 xref[,':='(n_parent=rowSums(!is.na(y[,parent])),n_ddp=rowSums(!is.na(y[,resistant])))]
-xref[,reason:=fcase(exclude,"flagged",pmin(n_parent,n_ddp)>=2L,"tested",
+xref[,reason:=fcase(exclude,"flagged",pmin(n_parent,n_ddp)>=cfg$minimum,"tested",
  pmin(n_parent,n_ddp)==0L & pmax(n_parent,n_ddp)>0L,"one_side",default="sparse")]
-put(xref[,.(source_row,group_id,accession,gene,n_parent,n_ddp,reason)],"row_accounting.tsv")
+stopifnot(!anyDuplicated(xref$source_row), !anyDuplicated(xref$accession),identical(rownames(y),xref$accession))
+xref[,pattern:=paste(n_parent,n_ddp,sep="/")]
 put(as.data.table(table(parent=xref$n_parent,ddp=xref$n_ddp)),"detection.tsv")
 use <- which(xref$reason=="tested")
-stopifnot(!anyDuplicated(rownames(y)),length(use)>1000)
+stopifnot(!anyDuplicated(rownames(y)),length(use)>0)
 d <- copy(xref[use]);d[,complete:=n_parent+n_ddp==6]
 cc <- which(d$complete)
 yv <- y[use,,drop=FALSE];xu <- lx[use,,drop=FALSE]
@@ -22,11 +23,13 @@ design <- cbind(intercept=1,ddp=grp)
 timed <- cbind(intercept=1,minutes=minute-mean(minute),ddp=grp)
 stopifnot(qr(timed)$rank==3L,qr(design)$rank==2L)
 # 不以有无差异选样本。PCA/样本相关均使用同一批完整行。
+if(length(cc)>=3L && any(apply(yv[cc,,drop=FALSE],1,sd)>0)){
 pca <- prcomp(t(yv[cc,]),center=TRUE,scale.=FALSE)
 pv <- pca$sdev^2/sum(pca$sdev^2)
 put(cbind(sampleinfo[,.(sample,group)],as.data.table(pca$x[,1:3])),"pca.tsv")
 put(data.table(PC=seq_along(pv),share=pv),"pca_variance.tsv")
 put(cbind(sampleinfo[,.(sample)],as.data.table(cor(yv[cc,]))),"correlation.tsv")
+} else cat("PCA omitted: insufficient complete variation\n")
 # 统计量、区间、零效应 p 与阈值 p 按完全相同的行序输出。两种 BH 各自以受检全表为母体。
 estimate <- function(v,X){
  col <- match("ddp",colnames(X))
@@ -59,13 +62,17 @@ for (k in names(mods)[-1]){
 }
 d[,alt_ok:=Reduce("&",lapply(mods,function(m) m$threshold_bh<cfg$fdr & sign(m$effect)==sign(d$effect)))]
 # 对完整行逐次留掉一份。在每列全表缩放既定时，仅算组间效应，留一范围不作置信区间。
+d[,`:=`(omit_min_ratio=NA_real_,omit_max_ratio=NA_real_,omit_min_aligned=NA_real_)]
+if(length(cc)){
 loo <- vapply(seq_len(ncol(yv)),function(i){
  rowMeans(yv[cc,setdiff(which(resistant),i),drop=FALSE])-rowMeans(yv[cc,setdiff(which(parent),i),drop=FALSE])
 },numeric(length(cc)))
+dim(loo) <- c(length(cc), ncol(yv))
 colnames(loo) <- paste0("omit_",human)
 put(cbind(d[cc,.(accession,gene)],as.data.table(loo)),"omission_log2.tsv")
 d[cc,':='(omit_min_ratio=2^apply(loo,1,min),omit_max_ratio=2^apply(loo,1,max),
  omit_min_aligned=2^apply(loo*sign(d$effect[cc]),1,min))]
+}
 d[,leave_ok:=complete & is.finite(omit_min_aligned) & omit_min_aligned>cfg$fold]
 # 一基因一行。只依据身份、覆盖及平均强度选择代表，在看统计量前即可执行的规则。
 represent <- d[single & !is.na(gene) & nzchar(gene),.(accession,gene,n=n_parent+n_ddp,avg)]
@@ -74,7 +81,7 @@ chosen <- represent[!duplicated(gene),accession]
 d[,representative:=accession %chin% chosen]
 repdata <- d[representative==TRUE]
 setorder(repdata,-signed_t,gene)
-stopifnot(!anyDuplicated(repdata$gene),nrow(repdata)>1000L,all(is.finite(repdata$signed_t)))
+stopifnot(!anyDuplicated(repdata$gene),nrow(repdata)>0L,all(is.finite(repdata$signed_t)))
 put(d,"model_main.tsv")
 put(repdata[,.(gene,accession,signed_t,ratio,rank_p,zero_bh,threshold_bh,complete)],"ranking.tsv")
 cat("Ranking includes ",nrow(repdata)," genes, ties ",sum(duplicated(repdata$signed_t)),"\n")

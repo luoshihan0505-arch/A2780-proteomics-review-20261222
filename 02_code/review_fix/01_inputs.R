@@ -39,14 +39,21 @@ sampleinfo[,':='(file=basename(raws),order_proxy=rank(time),minute=(time-min(tim
  header_utc=format(as.POSIXct(time,origin="1970-01-01",tz="UTC"),"%Y-%m-%dT%H:%M:%OS3",tz="UTC"))]
 raw_record <- fread(file.path(manroot,"raw_sha.csv"),encoding="UTF-8")
 stopifnot(setequal(norm(raws),norm(raw_record$Path)),all(nchar(raw_record$Hash)==64))
-raw_rec <- data.table(role="vendor_raw_header_cached_hash",path=norm(raw_record$Path),bytes=file.size(raw_record$Path),sha256=raw_record$Hash)
-put(rbindlist(list(inputs,ref,raw_rec),fill=TRUE),"input_manifest.tsv")
+raw_rec <- data.table(role="vendor_raw_header_verified_hash",path=norm(raw_record$Path),bytes=file.size(raw_record$Path),sha256=raw_record$Hash)
+input_log <- rbindlist(list(inputs,ref,raw_rec),fill=TRUE)
+keypos <- match(input_log$path,norm(verified$path))
+stopifnot(!anyNA(keypos),nrow(verified)==nrow(input_log),!anyDuplicated(keypos),
+  all(toupper(input_log$sha256)==toupper(verified$verified_sha[keypos])))
+put(input_log,"input_manifest.tsv")
 setorder(sampleinfo,order_proxy)
+raws <- raws[match(sampleinfo$file,basename(raws))]
+stopifnot(identical(basename(raws),sampleinfo$file), !anyDuplicated(raws))
 keys <- sampleinfo$instrument
 human <- sampleinfo$sample
 nread <- if(mode0=="pilot")1000L else Inf
 pg <- fread(fp["pg"],nrows=nread,encoding="UTF-8",na.strings=c("NA",""))
 supplier <- fread(fp["export"],encoding="UTF-8",na.strings=c("NA",""))
+validate_keys(sampleinfo, names(pg)[-1],pg$Protein.Group)
 stopifnot(ncol(pg)==7L,setequal(names(pg)[-1],keys),all(human %in% names(supplier)),!anyDuplicated(pg$Protein.Group),!anyDuplicated(supplier$Protein))
 accessions <- sub(";.*$","",pg$Protein.Group)
 ix <- match(accessions,supplier$Protein)
@@ -69,7 +76,7 @@ rownames(normmat) <- rownames(pgmat) <- accessions
 sampleinfo[,':='(sample_total=as.numeric(total),multiplier=as.numeric(fac),vendor_factor=as.numeric(measured),
  n_observed=colSums(is.finite(pgmat)),n_na=colSums(is.na(pgmat)),max_relative_error=apply(abs(normmat/vend-1),2,max,na.rm=TRUE))]
 put(sampleinfo,"samples.tsv")
-print(sampleinfo);cat("pg rows",nrow(pg),"valid",sum(is.finite(pgmat)),"max relative error",err,"\n")
+cat("pg rows",nrow(pg),"valid",sum(is.finite(pgmat)),"max relative error",err,"\n")
 # 直接从实际搜索用 Swiss-Prot FASTA 解析 accession 与 GN。空基因名保留，功能层排除。
 fasta <- readLines(fp["fasta"],warn=FALSE)
 ishead <- startsWith(fasta,">"); htext <- fasta[ishead]

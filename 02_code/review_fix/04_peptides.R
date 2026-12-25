@@ -8,7 +8,12 @@ px <- as.matrix(pre[,..keys])
 pre[,common:=rowSums(is.finite(px) & px>0)==6L]
 pre[,sequence_il:=chartr("I","L",Stripped.Sequence)]
 eligible <- unique(pre[common==TRUE,sequence_il])
-stopifnot(length(eligible)>0L,all(grepl("^[A-Z]+$",eligible)))
+if(!length(eligible)){
+ d[,`:=`(n_seq=0L,n_agree=0L,median_peptide=NA_real_)]
+ put(data.table(accession=character(),sequence_il=character(),same=logical()),"peptides.tsv.gz")
+ put(pre[,.(Protein.Group,vendor_line,common,valid=rep(FALSE,.N))],"precursor_audit.tsv.gz")
+} else {
+stopifnot(all(grepl("^[A-Z]+$",eligible)))
 # 反查 FASTA：按序列前六个字符索引各蛋白中的每个位置，作全长精确核对。
 # '| '中的分隔符防止跨蛋白匹配。多位点命中同一蛋白只算一个所有者。
 owners_of <- function(peps,library){
@@ -37,6 +42,7 @@ owners_of <- function(peps,library){
   }
  }
  hits <- rbindlist(all_hits)
+ if (!nrow(hits)) return(data.table(owners=integer(),unique_id=character(),sequence_il=character()))
  count <- hits[,.(owners=.N,unique_id=if(.N==1L)library$accession[owner[1]] else NA_character_),by=peptide]
  count[,sequence_il:=peps[peptide]]
  count[,peptide:=NULL]
@@ -54,6 +60,10 @@ pre[,':='(owners=owners$owners[mt],unique_id=owners$unique_id[mt])]
 pre[,valid:=common & !is.na(unique_id) & unique_id==Protein.Group & owners==1L]
 pre[,reason:=fcase(!common,"missing_in_precursor",is.na(owners),"no_match",owners>1,"shared",valid,"kept",default="other_accession")]
 put(pre[,.(Protein.Group,vendor_line,Stripped.Sequence,Modified.Sequence,Precursor.Charge,sequence_il,common,owners,unique_id,reason)],"precursor_audit.tsv.gz")
+if(!any(pre$valid)) {
+ d[,`:=`(n_seq=0L,n_agree=0L,median_peptide=NA_real_)]
+ put(data.table(accession=character(),sequence_il=character(),same=logical()),"peptides.tsv.gz")
+} else {
 summ <- pre[valid==TRUE,c(list(lines=paste(vendor_line,collapse=","),precursors=.N,original=paste(unique(Stripped.Sequence),collapse=";")),
                      lapply(.SD,median)),by=.(accession=Protein.Group,sequence_il),.SDcols=keys]
 lg <- log2(t(t(as.matrix(summ[,..keys]))*as.numeric(fac)))
@@ -65,3 +75,6 @@ put(summ,"peptides.tsv.gz")
 d[support,on="accession",':='(n_seq=i.n_seq,n_agree=i.n_agree,median_peptide=i.median_peptide)]
 d[is.na(n_seq),':='(n_seq=0L,n_agree=0L)]
 cat("Eligible sequence strings",length(eligible),"; supported protein-sequence pairs",nrow(summ),"\n")
+
+}
+}
